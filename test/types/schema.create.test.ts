@@ -161,7 +161,7 @@ async function gh9857() {
   type UserModel = Model<UserDocument>;
 
   const u: UserSchemaDefinition = {
-    // @ts-expect-error  Type '{ type: StringConstructor; }' is not assignable to type 'SchemaDefinitionProperty<number, any, any> | undefined'.
+    // @ts-expect-error  Type '{ type: StringConstructor; }' is not assignable to type 'SchemaDefinitionProperty<number, any, any>'.
     name: { type: String },
     active: { type: Boolean },
     points: Number
@@ -607,11 +607,11 @@ batchSchema2.discriminator('event', eventSchema2);
 function encryptionType() {
   const keyId = new BSON.UUID();
   Schema.create({ name: { type: String, encrypt: { keyId } } },
-    // @ts-expect-error  Type '"newFakeEncryptionType"' is not assignable to type '"csfle" | "queryableEncryption" | undefined'.
+    // @ts-expect-error  Type '"newFakeEncryptionType"' is not assignable to type '"csfle" | "queryableEncryption"'.
     { encryptionType: 'newFakeEncryptionType' }
   );
   Schema.create({ name: { type: String, encrypt: { keyId } } },
-    // @ts-expect-error  Type 'number' is not assignable to type '"csfle" | "queryableEncryption" | undefined'.
+    // @ts-expect-error  Type 'number' is not assignable to type '"csfle" | "queryableEncryption"'.
     { encryptionType: 1 }
   );
 
@@ -2034,4 +2034,43 @@ function gh16046VersionKeyFalse() {
   const MyModel = model('TestCreate', mySchema);
 
   MyModel.testMe();
+}
+
+function allowNullFalseInferredTypes() {
+  const schema = Schema.create({
+    name: { type: String, allowNull: false },
+    age: Number,
+    status: String,
+    endDate: {
+      type: Date,
+      required: function() { return this.status === 'completed'; },
+      allowNull: false
+    }
+  });
+
+  type InferredDocType = InferSchemaType<typeof schema>;
+  ExpectType<{ name?: string, age?: number | null, status?: string | null, endDate?: Date }>({} as InferredDocType);
+  ExpectType<string | undefined>({} as InferredDocType['name']);
+  ExpectType<Date | undefined>({} as InferredDocType['endDate']);
+  ExpectType<number | null | undefined>({} as InferredDocType['age']);
+  // @ts-expect-error Argument of type 'null' is not assignable to parameter of type 'string | undefined'.
+  ExpectType<InferredDocType['name']>(null);
+  // @ts-expect-error Argument of type 'null' is not assignable to parameter of type 'NativeDate | undefined'.
+  ExpectType<InferredDocType['endDate']>(null);
+
+  const defaultSchema = Schema.create({
+    title: String
+  });
+  type DefaultInferredDocType = InferSchemaType<typeof defaultSchema>;
+  ExpectType<string | null | undefined>({} as DefaultInferredDocType['title']);
+
+  const schemaDefinition = {
+    name: { type: String, allowNull: false },
+    title: String
+  } as const;
+  type RawDocType = InferRawDocType<typeof schemaDefinition>;
+  ExpectType<string | undefined>({} as RawDocType['name']);
+  ExpectType<string | null | undefined>({} as RawDocType['title']);
+  // @ts-expect-error Argument of type 'null' is not assignable to parameter of type 'string | undefined'.
+  ExpectType<RawDocType['name']>(null);
 }

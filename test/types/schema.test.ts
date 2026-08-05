@@ -9,6 +9,7 @@ import {
   IndexOptions,
   InferRawDocType,
   InferSchemaType,
+  FlattenMaps,
   InsertManyOptions,
   JSONSerialized,
   ObtainDocumentType,
@@ -163,7 +164,7 @@ async function gh9857() {
   type UserModel = Model<UserDocument>;
 
   const u: UserSchemaDefinition = {
-    // @ts-expect-error  Type '{ type: StringConstructor; }' is not assignable to type 'SchemaDefinitionProperty<number, any, any> | undefined'.
+    // @ts-expect-error  Type '{ type: StringConstructor; }' is not assignable to type 'SchemaDefinitionProperty<number, any, any>'.
     name: { type: String },
     active: { type: Boolean },
     points: Number
@@ -1947,7 +1948,7 @@ function gh15479() {
   const doc = new TestModel();
 
   getTestField(doc.toJSON<ReturnType<typeof transform> & { testField: string }>());
-  // @ts-expect-error  Property 'testField' is missing in type '{ name?: string | null | undefined; } & { _id: ObjectId; } & { __v: number; }'
+  // @ts-expect-error  Property 'testField' is missing in type '{ name?: string | null; } & { _id: ObjectId; } & { __v: number; }'
   getTestField(doc.toJSON<ReturnType<typeof transform>>());
 
   function getTestField(obj: { testField: string }) {
@@ -2210,6 +2211,7 @@ function gh16046() {
     { placeholder: String },
     {
       timestamps: true,
+      versionKey: '_v',
       virtuals: {
         votes: {
           options: {
@@ -2222,6 +2224,7 @@ function gh16046() {
       methods: {
         myMethod: function() {
           ExpectType<string | null | undefined>(this.placeholder);
+          return this.placeholder;
         }
       },
       statics: {
@@ -2234,7 +2237,8 @@ function gh16046() {
   );
 
   const IssueTwo = model('IssueTwo', issueTwoSchema);
-  (new IssueTwo()).myMethod();
+  const doc = new IssueTwo();
+  ExpectType<string | null | undefined>(doc.myMethod());
   IssueTwo.myStaticMethod();
 }
 
@@ -2367,4 +2371,43 @@ function gh16045DocumentArray() {
       }
     }
   }
+}
+
+function allowNullFalseInferredTypes() {
+  const schema = new Schema({
+    name: { type: String, allowNull: false },
+    age: Number,
+    status: String,
+    endDate: {
+      type: Date,
+      required: function() { return this.status === 'completed'; },
+      allowNull: false
+    }
+  });
+
+  type InferredDocType = InferSchemaType<typeof schema>;
+  ExpectType<{ name?: string, age?: number | null, status?: string | null, endDate?: Date }>({} as InferredDocType);
+  ExpectType<string | undefined>({} as InferredDocType['name']);
+  ExpectType<Date | undefined>({} as InferredDocType['endDate']);
+  ExpectType<number | null | undefined>({} as InferredDocType['age']);
+  // @ts-expect-error Argument of type 'null' is not assignable to parameter of type 'string | undefined'.
+  ExpectType<InferredDocType['name']>(null);
+  // @ts-expect-error Argument of type 'null' is not assignable to parameter of type 'NativeDate | undefined'.
+  ExpectType<InferredDocType['endDate']>(null);
+
+  const defaultSchema = new Schema({
+    title: String
+  });
+  type DefaultInferredDocType = InferSchemaType<typeof defaultSchema>;
+  ExpectType<string | null | undefined>({} as DefaultInferredDocType['title']);
+
+  const schemaDefinition = {
+    name: { type: String, allowNull: false },
+    title: String
+  } as const;
+  type RawDocType = InferRawDocType<typeof schemaDefinition>;
+  ExpectType<string | undefined>({} as RawDocType['name']);
+  ExpectType<string | null | undefined>({} as RawDocType['title']);
+  // @ts-expect-error Argument of type 'null' is not assignable to parameter of type 'string | undefined'.
+  ExpectType<RawDocType['name']>(null);
 }

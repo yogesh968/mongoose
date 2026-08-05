@@ -3080,6 +3080,92 @@ describe('Model', function() {
       assert.strictEqual(saved.rating, 5);
     });
 
+    it('should exclude subdocument when optimisticConcurrency exclude contains a parent path (gh-16054)', async function() {
+      const profileSchema = new Schema({ firstName: String, lastName: String }, { _id: false });
+      const userSchema = new Schema({
+        profile: profileSchema,
+        balance: Number
+      }, { optimisticConcurrency: { exclude: ['profile'] } });
+
+      const User = db.model('User', userSchema);
+      const user = await User.create({ profile: { firstName: 'Alice', lastName: 'Smith' }, balance: 100 });
+
+      user.profile.firstName = 'Bob';
+      const delta = user.$__delta();
+      assert.ok(delta, 'delta should exist');
+      assert.strictEqual(delta[0].__v, undefined, 'should not include __v in query when only excluded nested path modified');
+    });
+
+    it('should exclude nested subpaths when optimisticConcurrency exclude contains a parent path (gh-16054)', async function() {
+      const userSchema = new Schema({
+        profile: {
+          firstName: String,
+          lastName: String
+        },
+        balance: Number
+      }, { optimisticConcurrency: { exclude: ['profile'] } });
+
+      const User = db.model('User', userSchema);
+      const user = await User.create({ profile: { firstName: 'Alice', lastName: 'Smith' }, balance: 100 });
+
+      user.profile.firstName = 'Bob';
+      const delta = user.$__delta();
+      assert.ok(delta, 'delta should exist');
+      assert.strictEqual(delta[0].__v, undefined, 'should not include __v in query when only excluded nested path modified');
+    });
+
+    it('should include __v when optimisticConcurrency array contains a parent path and subdocument is modified (gh-16054)', async function() {
+      const userSchema = new Schema({
+        profile: {
+          firstName: String,
+          lastName: String
+        },
+        balance: Number
+      }, { optimisticConcurrency: ['profile.firstName'] });
+
+      const User = db.model('User_oc_include_parent', userSchema);
+      const user = await User.create({ profile: { firstName: 'Alice', lastName: 'Smith' }, balance: 100 });
+
+      user.profile = { firstName: 'Val' };
+      const delta = user.$__delta();
+      assert.ok(delta, 'delta should exist');
+      assert.strictEqual(delta[0].__v, 0, 'should include __v in query when included parent path is modified');
+    });
+
+    it('should include __v when optimisticConcurrency exclude contains a nested path and parent assignment changes a non-excluded subpath (gh-16054)', async function() {
+      const userSchema = new Schema({
+        profile: {
+          firstName: String,
+          lastName: String
+        },
+        balance: Number
+      }, { optimisticConcurrency: { exclude: ['profile.firstName'] } });
+
+      const User = db.model('User_oc_exclude_nested', userSchema);
+      const user = await User.create({ profile: { firstName: 'Alice', lastName: 'Smith' }, balance: 100 });
+
+      user.profile = { firstName: 'Alice', lastName: 'Johnson' };
+      const delta = user.$__delta();
+      assert.ok(delta, 'delta should exist');
+      assert.strictEqual(delta[0].__v, 0, 'should include __v in query when non-excluded nested path is modified via parent assignment');
+    });
+
+    it('should exclude ad-hoc nested subpaths on non-strict schemas when optimisticConcurrency exclude contains a parent path (gh-16054)', async function() {
+      const profileSchema = new Schema({ firstName: String, lastName: String }, { _id: false, strict: false });
+      const userSchema = new Schema({
+        profile: profileSchema,
+        balance: Number
+      }, { optimisticConcurrency: { exclude: ['profile'] } });
+
+      const User = db.model('User', userSchema);
+      const user = await User.create({ profile: { firstName: 'Alice', lastName: 'Smith' }, balance: 100 });
+
+      user.profile.set('nickname', 'A');
+      const delta = user.$__delta();
+      assert.ok(delta, 'delta should exist');
+      assert.strictEqual(delta[0].__v, undefined, 'should not include __v in query when only excluded nested path modified');
+    });
+
     function createTestContext({ versionKey, defaults, validation, optimisticConcurrency } = {}) {
       const commentSchema = new Schema({ text: String, likes: Number });
       const schemaOptions = {};
@@ -3291,7 +3377,7 @@ describe('Model', function() {
 
   });
 
-  it('path is cast to correct value when retreived from db', async function() {
+  it('path is cast to correct value when retrieved from db', async function() {
     const schema = new Schema({ title: { type: 'string', index: true } });
     const T = db.model('Test', schema);
     await T.collection.insertOne({ title: 234 });
@@ -4040,6 +4126,27 @@ describe('Model', function() {
             doc._id.toHexString());
         });
 
+        it('using next() and hasNext() before connecting (gh-16034)', async function() {
+          const disconnected = start({
+            noErrorListener: true
+          });
+          const MyModel = disconnected.model('Test16034', new Schema({ name: String }));
+
+          const changeStream = MyModel.watch();
+          const changes = Promise.all([changeStream.next(), changeStream.hasNext()]);
+
+          await disconnected.asPromise();
+          const doc = await MyModel.create({ name: 'Ned Stark' });
+
+          const [changeData] = await changes;
+          assert.equal(changeData.operationType, 'insert');
+          assert.equal(changeData.fullDocument._id.toHexString(),
+            doc._id.toHexString());
+
+          await changeStream.close();
+          await disconnected.close();
+        });
+
         it('fullDocument (gh-11936)', async function() {
           const MyModel = db.model('Test', new Schema({ name: String }));
 
@@ -4266,7 +4373,7 @@ describe('Model', function() {
 
           let lastUse = session.serverSession.lastUse;
 
-          await delay(1);
+          await delay(10);
 
           doc = await MyModel.findOne({ _id: doc._id }, null, { session });
           assert.strictEqual(doc.$__.session, session);
@@ -4276,7 +4383,7 @@ describe('Model', function() {
           assert.ok(session.serverSession.lastUse > lastUse);
           lastUse = session.serverSession.lastUse;
 
-          await delay(1);
+          await delay(10);
 
           doc = await MyModel.findOneAndUpdate({}, { name: 'test2' },
             { session: session });
@@ -4287,7 +4394,7 @@ describe('Model', function() {
           assert.ok(session.serverSession.lastUse > lastUse);
           lastUse = session.serverSession.lastUse;
 
-          await delay(1);
+          await delay(10);
 
           doc.name = 'test3';
 
@@ -4305,7 +4412,7 @@ describe('Model', function() {
 
           const lastUse = session.serverSession.lastUse;
 
-          await delay(1);
+          await delay(10);
 
           doc = await MyModel.findOne({ _id: doc._id }, null, { session });
           assert.strictEqual(doc.$__.session, session);
@@ -4371,14 +4478,14 @@ describe('Model', function() {
 
           let lastUse = session.serverSession.lastUse;
 
-          await delay(1);
+          await delay(10);
 
           doc = await MyModel.findOne({ _id: doc._id }, null, { session });
 
           assert.ok(session.serverSession.lastUse > lastUse);
           lastUse = session.serverSession.lastUse;
 
-          await delay(1);
+          await delay(10);
 
           doc.name = 'test3';
 
@@ -7732,6 +7839,56 @@ describe('Model', function() {
       assert.equal(reloaded.__v, 1);
     });
 
+    it('does not lose updates after increment() on a new document (gh-15800)', async function() {
+      // Arrange
+      const userSchema = new Schema({
+        name: String,
+        items: [{ name: String }]
+      });
+
+      const User = db.model('User', userSchema);
+      const user = new User({ name: 'Test User', items: [{ name: 'item1' }] });
+      user.increment();
+
+      // Act
+      await User.bulkSave([user]);
+
+      // Assert - like save(), inserting must not bump the in-memory version
+      // ahead of the database
+      let userFromDb = await User.findById(user._id);
+      assert.strictEqual(user.__v, 0);
+      assert.strictEqual(userFromDb.__v, 0);
+
+      // Act - a VERSION_WHERE update must still match the inserted document,
+      // and the pending increment() applies here
+      user.items[0].name = 'updated-item';
+      await User.bulkSave([user]);
+
+      // Assert
+      userFromDb = await User.findById(user._id);
+      assert.equal(userFromDb.items[0].name, 'updated-item');
+      assert.strictEqual(user.__v, 1);
+      assert.strictEqual(userFromDb.__v, 1);
+    });
+
+    it('persists the version key when inserting new documents (gh-15800)', async function() {
+      // Arrange
+      const userSchema = new Schema({
+        name: String
+      });
+
+      const User = db.model('User', userSchema);
+      const user = new User({ name: 'Test User' });
+
+      // Act
+      await User.bulkSave([user]);
+
+      // Assert - like save(), the insert must write the version key
+      const userFromDb = await User.findById(user._id).lean();
+      assert.equal(user.__v, 0);
+      assert.equal(userFromDb.__v, 0);
+    });
+
     it('saves new documents with ordered: false (gh-15495)', async function() {
       const userSchema = new Schema({
         name: { type: String }
@@ -8356,21 +8513,6 @@ describe('Model', function() {
       assert.ok(user.err.stack);
       assert.deepEqual(user.err.metadata, { reasons: ['Cloudflare is down', 'DNS'] });
     }
-
-  });
-
-  it('supports skipping defaults on a find operation gh-7287', async function() {
-    const betaSchema = new Schema({
-      name: { type: String, default: 'foo' },
-      age: { type: Number },
-      _id: { type: Number }
-    });
-
-    const Beta = db.model('Beta', betaSchema);
-
-    await Beta.collection.insertOne({ age: 21, _id: 1 });
-    const test = await Beta.findOne({ _id: 1 }).setOptions({ defaults: false });
-    assert.ok(!test.name);
 
   });
 
@@ -9173,9 +9315,42 @@ describe('Model', function() {
         name: String
       });
       const Model = db.model('Test', schema);
-      assert.throws(() => {
-        Model.useConnection();
-      }, { message: 'Please provide a connection.' });
+      assert.throws(
+        () => Model.useConnection(),
+        { name: 'MongooseError', message: '`useConnection()` requires a Mongoose connection.' }
+      );
+    });
+
+    it('should throw a MongooseError if a non-connection object is passed (gh-16098)', function() {
+      const schema = new mongoose.Schema({ name: String });
+      const Model = db.model('Test', schema);
+      assert.throws(
+        () => Model.useConnection({}),
+        { name: 'MongooseError', message: '`useConnection()` requires a Mongoose connection.' }
+      );
+    });
+
+    it('should throw a MongooseError if null is passed (gh-16098)', function() {
+      const schema = new mongoose.Schema({ name: String });
+      const Model = db.model('Test', schema);
+      assert.throws(
+        () => Model.useConnection(null),
+        { name: 'MongooseError', message: '`useConnection()` requires a Mongoose connection.' }
+      );
+    });
+
+    it('should throw a MongooseError if mismatched Mongoose version (gh-16098)', function() {
+      const schema = new mongoose.Schema({ name: String });
+      const m = new mongoose.Mongoose();
+      m.version = '0.0.7';
+      const Model = db.model('Test', schema);
+      assert.throws(
+        () => Model.useConnection(m.connection),
+        {
+          name: 'MongooseError',
+          message: `The connection passed to \`useConnection()\` has a different version of Mongoose (0.0.7) than the model you are using (${mongoose.version}).`
+        }
+      );
     });
   });
 

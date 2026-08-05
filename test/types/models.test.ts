@@ -8,6 +8,7 @@ import mongoose, {
   InferSchemaType,
   InsertManyResult,
   Model,
+  ModifyResult,
   Query,
   Schema,
   Types,
@@ -17,11 +18,12 @@ import mongoose, {
   connection,
   model,
   UpdateOneModel,
-  UpdateManyModel
+  UpdateManyModel,
+  InferHydratedDocTypeFromSchema
 } from 'mongoose';
 import { AutoTypedSchemaType, autoTypedSchema } from './schema.test';
-import { ModifyResult, UpdateOneModel as MongoUpdateOneModel, ChangeStreamInsertDocument, ObjectId } from 'mongodb';
-import { ExpectAssignable, ExpectType } from './util/assertions';
+import { UpdateOneModel as MongoUpdateOneModel, ChangeStreamInsertDocument, ObjectId } from 'mongodb';
+import { expect } from 'tstyche';
 
 function rawDocSyntax(): void {
   interface ITest {
@@ -40,12 +42,110 @@ function rawDocSyntax(): void {
 
   const Test = connection.model<ITest, TestModel>('Test', TestSchema);
 
-  ExpectType<Model<ITest, {}, ITestMethods, {}>>(Test);
+  expect(Test).type.toBe<Model<ITest, {}, ITestMethods, {}>>();
 
   const doc = new Test({ foo: '42' });
   console.log(doc.foo);
   console.log(doc.bar());
   doc.save();
+}
+
+async function standardSchemaModelValidate(): Promise<void> {
+  interface IUser {
+    name: string;
+    age: number;
+  }
+
+  const User = connection.model<IUser>('StandardSchemaUser', new Schema<IUser>({
+    name: { type: String, required: true },
+    age: Number
+  }));
+
+  expect(User['~standard'].version).type.toBe<1>();
+  expect(User['~standard'].vendor).type.toBe<string>();
+  expect(User['~standard']).type.toBeAssignableTo<mongoose.StandardSchemaV1.Props<IUser>>();
+
+  const result = await User['~standard'].validate({ name: 'Val', age: '42' });
+  if (!result.issues) {
+    expect(result.value).type.toBe<mongoose.Default__v<mongoose.Require_id<IUser>>>();
+    expect(result.value.name).type.toBe<string>();
+    expect(result.value.age).type.toBe<number>();
+    expect(result.value._id).type.toBe<Types.ObjectId>();
+    expect(result.value.__v).type.toBe<number>();
+  } else {
+    expect(result.issues[0].message).type.toBe<string>();
+    expect(result.issues[0].path).type.toBe<ReadonlyArray<PropertyKey | mongoose.StandardSchemaV1.PathSegment> | undefined>();
+  }
+
+  await User['~standard'].validate({ name: 'Val' }, {
+    libraryOptions: { pathsToSkip: ['age'] }
+  });
+}
+
+async function gh16402() {
+  const schema = new Schema({ myid: { type: Schema.Types.ObjectId, required: true } }, { _id: false, versionKey: false });
+  const Book = model('Book', schema);
+  type Out = mongoose.StandardSchemaV1.InferOutput<typeof Book>;
+  expect({} as Out).type.toBe<{ myid: Types.ObjectId }>();
+
+  const schemaWithVersionKey = new Schema({ myid: { type: Schema.Types.ObjectId, required: true } }, { _id: false });
+  const BookWithVersionKey = model('Book', schemaWithVersionKey);
+  type OutWithVersionKey = mongoose.StandardSchemaV1.InferOutput<typeof BookWithVersionKey>;
+  expect({} as OutWithVersionKey).type.toBe<{ myid: Types.ObjectId } & { __v: number }>();
+}
+
+async function modelValidateReturnsCastedObject(): Promise<void> {
+  interface IUser {
+    name: string;
+    age: number;
+  }
+
+  const User = connection.model<IUser>('ModelValidateReturn', new Schema<IUser>({
+    name: { type: String, required: true },
+    age: Number
+  }));
+
+  // `Model.validate()` resolves to the casted-and-validated copy of the input,
+  // not `void`. See gh-16338.
+  const validated = await User.validate({ name: 'Val', age: 42 });
+  expect(validated).type.toBe<IUser>();
+  expect(validated.name).type.toBe<string>();
+  expect(validated.age).type.toBe<number>();
+
+  expect(await User.validate({ name: 'Val', age: 42 }, ['name'])).type.toBe<IUser>();
+  expect(await User.validate({ name: 'Val', age: 42 }, { pathsToSkip: ['age'] })).type.toBe<IUser>();
+}
+
+async function gh16046(): Promise<void> {
+  const watchSchema = new Schema({
+    _id: { type: Schema.Types.ObjectId },
+    name: { type: String, required: true, trim: true },
+    code: { type: String, required: true, trim: true, index: true },
+    spec: { type: String, required: true, trim: true },
+    translations: { type: Map, of: new Schema({ name: String, spec: String }), required: true },
+    createdAt: { type: Date },
+    updatedAt: { type: Date },
+    _v: { type: Number, required: false, default: 0 }
+  }, {
+    timestamps: true,
+    versionKey: '_v',
+    methods: {
+      t(locale?: string) {
+        const translation = (!!locale && this.translations.get(locale)) || {};
+        expect(this._v).type.toBe<number | null | undefined>();
+
+        return {
+          name: translation.name ?? this.name,
+          spec: translation.spec ?? this.spec
+        };
+      }
+    }
+  });
+
+  const Watch = model('gh16046', watchSchema);
+  const watch = await Watch.findOne({ code: 'test' });
+
+  expect(watch?.t('en')).type.toBe<{ name: string; spec: string } | undefined>();
 }
 
 function tAndDocSyntax(): void {
@@ -81,10 +181,10 @@ async function insertManyTest() {
   });
 
   const res = await Test.insertMany([{ foo: 'bar' }], { rawResult: true });
-  ExpectType<Types.ObjectId>(res.insertedIds[0]);
+  expect(res.insertedIds[0]).type.toBe<Types.ObjectId>();
 
   const res2 = await Test.insertMany([{ foo: 'bar' }], { ordered: false, rawResult: true });
-  ExpectAssignable<Error | Object | ReturnType<(typeof Test)['hydrate']>>()(res2.mongoose.results[0]);
+  expect(res2.mongoose.results[0]).type.toBe<Error | Object | ReturnType<(typeof Test)['hydrate']>>();
 }
 
 function gh13930() {
@@ -139,10 +239,10 @@ async function gh10359() {
 
   async function foo(model: Model<User, {}, {}, {}>) {
     const doc = await model.findOne({ groupId: 'test' }).orFail().lean().exec();
-    ExpectType<string>(doc.firstName);
-    ExpectType<string>(doc.lastName);
-    ExpectType<Types.ObjectId>(doc._id);
-    ExpectType<string>(doc.groupId);
+    expect(doc.firstName).type.toBe<string>();
+    expect(doc.lastName).type.toBe<string>();
+    expect(doc._id).type.toBe<Types.ObjectId>();
+    expect(doc.groupId).type.toBe<string>();
     return doc;
   }
 
@@ -251,8 +351,7 @@ function inheritance() {
 
 Project.createCollection({ expires: '5 seconds' });
 Project.createCollection({ expireAfterSeconds: 5 });
-// @ts-expect-error  Type 'string' is not assignable to type 'number'.
-Project.createCollection({ expireAfterSeconds: '5 seconds' });
+expect(Project.createCollection).type.not.toBeCallableWith({ expireAfterSeconds: '5 seconds' });
 
 function bulkWrite() {
 
@@ -342,11 +441,10 @@ async function overwriteBulkWriteContents() {
 
   const BaseModel = model<BaseModelClassDoc>('test', baseModelClassSchema);
 
-  BaseModel.bulkWrite<{ testy: string }>([
+  expect(BaseModel.bulkWrite<{ testy: string }>).type.not.toBeCallableWith([
     {
       insertOne: {
         document: {
-          // @ts-expect-error  'test' does not exist in type 'OptionalId<{ testy: string; }>'.
           test: 'hello'
         }
       }
@@ -382,22 +480,22 @@ export function autoTypedModel() {
   // Model-functions-test
   // Create should works with arbitrary objects.
     const randomObject = await AutoTypedModel.create({ unExistKey: 'unExistKey', description: 'st' } as Partial<InferSchemaType<typeof AutoTypedSchema>>);
-    ExpectType<AutoTypedSchemaType['schema']['userName']>(randomObject.userName);
+    expect(randomObject.userName).type.toBe<AutoTypedSchemaType['schema']['userName']>();
 
     const testDoc1 = await AutoTypedModel.create({ userName: 'M0_0a' });
-    ExpectType<AutoTypedSchemaType['schema']['userName']>(testDoc1.userName);
-    ExpectType<AutoTypedSchemaType['schema']['description']>(testDoc1.description);
+    expect(testDoc1.userName).type.toBe<AutoTypedSchemaType['schema']['userName']>();
+    expect(testDoc1.description).type.toBe<AutoTypedSchemaType['schema']['description']>();
 
     const testDoc2 = await AutoTypedModel.insertMany([{ userName: 'M0_0a' }]);
-    ExpectType<AutoTypedSchemaType['schema']['userName']>(testDoc2[0].userName);
-    ExpectType<AutoTypedSchemaType['schema']['description'] | undefined>(testDoc2[0]?.description);
+    expect(testDoc2[0].userName).type.toBe<AutoTypedSchemaType['schema']['userName']>();
+    expect(testDoc2[0].description).type.toBe<AutoTypedSchemaType['schema']['description'] | undefined>();
 
     const testDoc3 = await AutoTypedModel.findOne({ userName: 'M0_0a' });
-    ExpectType<AutoTypedSchemaType['schema']['userName'] | undefined>(testDoc3?.userName);
-    ExpectType<AutoTypedSchemaType['schema']['description'] | undefined>(testDoc3?.description);
+    expect(testDoc3?.userName).type.toBe<AutoTypedSchemaType['schema']['userName'] | undefined>();
+    expect(testDoc3?.description).type.toBe<AutoTypedSchemaType['schema']['description'] | undefined>();
 
     // Model-statics-functions-test
-    ExpectType<ReturnType<AutoTypedSchemaType['statics']['staticFn']>>(AutoTypedModel.staticFn());
+    expect(AutoTypedModel.staticFn()).type.toBe<ReturnType<AutoTypedSchemaType['statics']['staticFn']>>();
 
   })();
   return AutoTypedModel;
@@ -415,10 +513,10 @@ function gh11911() {
   const Animal = model<IAnimal>('Animal', animalSchema);
 
   const changes: UpdateQuery<IAnimal> = {};
-  ExpectAssignable<MongoUpdateOneModel>()({
+  expect({
     filter: {},
     update: changes
-  });
+  }).type.toBeAssignableTo<MongoUpdateOneModel>();
 }
 
 
@@ -492,7 +590,7 @@ function gh12100() {
   const TestModel = model('test', schema_with_string_id);
   const obj = new TestModel();
 
-  ExpectType<string | null>(obj._id);
+  expect(obj._id).type.toBe<string | null>();
 })();
 
 (async function gh12094() {
@@ -505,7 +603,7 @@ function gh12100() {
   const User = model('User', userSchema);
 
   const doc = await User.exists({ name: 'Bill' }).orFail();
-  ExpectType<Types.ObjectId>(doc._id);
+  expect(doc._id).type.toBe<Types.ObjectId>();
 })();
 
 
@@ -529,7 +627,7 @@ async function gh12286() {
   if (user == null) {
     return;
   }
-  ExpectType<string>(user.name);
+  expect(user.name).type.toBe<string>();
 }
 
 
@@ -556,7 +654,7 @@ async function gh12347() {
   const User = model<IUser>('User', schema);
 
   const replaceOneResult = await User.replaceOne({}, {});
-  ExpectType<UpdateWriteOpResult>(replaceOneResult);
+  expect(replaceOneResult).type.toBe<UpdateWriteOpResult>();
 }
 
 async function gh12319() {
@@ -583,7 +681,7 @@ async function gh12319() {
     typeof projectSchema
   >;
 
-  ExpectAssignable<ProjectModelHydratedDoc>()(await ProjectModel.findOne().orFail());
+  expect(await ProjectModel.findOne().orFail()).type.toBe<ProjectModelHydratedDoc>();
 }
 
 function findWithId() {
@@ -596,9 +694,9 @@ function findWithId() {
 function gh12573ModelAny() {
   const TestModel = model<any>('Test', new Schema({}));
   const doc = new TestModel();
-  ExpectType<any>(doc);
+  expect(doc).type.toBe<any>();
   const { fieldA } = doc;
-  ExpectType<any>(fieldA);
+  expect(fieldA).type.toBe<any>();
 }
 
 function aggregateOptionsTest() {
@@ -623,9 +721,9 @@ async function gh13151() {
 
   const TestModel = model<ITest>('Test', TestSchema);
   const test = await TestModel.findOne().lean();
-  ExpectType<ITest & { _id: Types.ObjectId } & { __v: number } | null>(test);
+  expect(test).type.toBe<ITest & { _id: Types.ObjectId, __v: number } | null>();
   if (!test) return;
-  ExpectType<ITest & { _id: Types.ObjectId } & { __v: number }>(test);
+  expect(test).type.toBe<ITest & { _id: Types.ObjectId, __v: number }>();
 }
 
 function gh13206() {
@@ -635,7 +733,7 @@ function gh13206() {
   const TestSchema = new Schema({ name: String });
   const TestModel = model<ITest>('Test', TestSchema);
   TestModel.watch<ITest, ChangeStreamInsertDocument<ITest>>([], { fullDocument: 'updateLookup' }).on('change', (change) => {
-    ExpectType<ChangeStreamInsertDocument<ITest>>(change);
+    expect(change).type.toBe<ChangeStreamInsertDocument<ITest>>();
   });
 }
 
@@ -664,31 +762,122 @@ async function gh13705() {
   type ExpectedLeanDoc = (mongoose.FlattenMaps<{ name?: string | null }> & { _id: mongoose.Types.ObjectId } & { __v: number });
 
   const findByIdRes = await TestModel.findById('0'.repeat(24), undefined, { lean: true });
-  ExpectType<ExpectedLeanDoc | null>(findByIdRes);
+  expect(findByIdRes).type.toBe<ExpectedLeanDoc | null>();
 
   const findOneRes = await TestModel.findOne({ _id: '0'.repeat(24) }, undefined, { lean: true });
-  ExpectType<ExpectedLeanDoc | null>(findOneRes);
+  expect(findOneRes).type.toBe<ExpectedLeanDoc | null>();
 
   const findRes = await TestModel.find({ _id: '0'.repeat(24) }, undefined, { lean: true });
-  ExpectType<ExpectedLeanDoc[]>(findRes);
+  expect(findRes).type.toBe<ExpectedLeanDoc[]>();
 
   const findByIdAndDeleteRes = await TestModel.findByIdAndDelete('0'.repeat(24), { lean: true });
-  ExpectType<ExpectedLeanDoc | null>(findByIdAndDeleteRes);
+  expect(findByIdAndDeleteRes).type.toBe<ExpectedLeanDoc | null>();
 
   const findByIdAndUpdateRes = await TestModel.findByIdAndUpdate('0'.repeat(24), {}, { lean: true });
-  ExpectType<ExpectedLeanDoc | null>(findByIdAndUpdateRes);
+  expect(findByIdAndUpdateRes).type.toBe<ExpectedLeanDoc | null>();
 
   const findOneAndDeleteRes = await TestModel.findOneAndDelete({ _id: '0'.repeat(24) }, { lean: true });
-  ExpectType<ExpectedLeanDoc | null>(findOneAndDeleteRes);
+  expect(findOneAndDeleteRes).type.toBe<ExpectedLeanDoc | null>();
 
   const findOneAndReplaceRes = await TestModel.findOneAndReplace({ _id: '0'.repeat(24) }, {}, { lean: true });
-  ExpectType<ExpectedLeanDoc | null>(findOneAndReplaceRes);
+  expect(findOneAndReplaceRes).type.toBe<ExpectedLeanDoc | null>();
 
   const findOneAndUpdateRes = await TestModel.findOneAndUpdate({}, {}, { lean: true });
-  ExpectType<ExpectedLeanDoc | null>(findOneAndUpdateRes);
+  expect(findOneAndUpdateRes).type.toBe<ExpectedLeanDoc | null>();
 
   const findOneAndUpdateResWithMetadata = await TestModel.findOneAndUpdate({}, {}, { lean: true, includeResultMetadata: true });
-  ExpectAssignable<ModifyResult<ExpectedLeanDoc>>()(findOneAndUpdateResWithMetadata);
+  expect(findOneAndUpdateResWithMetadata).type.toBe<ModifyResult<{ name?: string | null | undefined }>>();
+}
+
+async function gh16413() {
+  const schema = new Schema({ name: String }, { lean: true });
+  const TestModel = model('gh16413', schema);
+
+  type ExpectedHydratedDoc = ReturnType<(typeof TestModel)['hydrate']>;
+  type ExpectedLeanDoc = mongoose.FlattenMaps<{ name?: string | null }> & { _id: Types.ObjectId; __v: number };
+
+  async function testFind() {
+    const docs = await TestModel.find();
+    expect(docs).type.toBe<ExpectedLeanDoc[]>();
+
+    const hydratedDocs = await TestModel.find({}, null, { lean: false });
+    hydratedDocs[0].save();
+    expect(hydratedDocs).type.toBe<ExpectedHydratedDoc[]>();
+  }
+
+  async function testFindOne() {
+    const doc = await TestModel.findOne().orFail();
+    expect(doc).type.toBe<ExpectedLeanDoc>();
+    const hydratedDoc = await TestModel.findOne({}, null, { lean: false }).orFail();
+    hydratedDoc.save();
+    expect(hydratedDoc).type.toBe<ExpectedHydratedDoc>();
+  }
+
+  async function testFindById() {
+    const leanDoc = await TestModel.findById('0'.repeat(24)).orFail();
+    expect(leanDoc).type.toBe<ExpectedLeanDoc>();
+    const doc = await TestModel.findById('0'.repeat(24), undefined, { lean: false }).orFail();
+    doc.save();
+    expect(doc).type.toBe<ExpectedHydratedDoc>();
+  }
+
+  async function testFindOneAndUpdate() {
+    const leanDoc = await TestModel.findOneAndUpdate({}, {}).orFail();
+    expect(leanDoc).type.toBe<ExpectedLeanDoc>();
+    const doc = await TestModel.findOneAndUpdate({}, {}, { lean: false }).orFail();
+    doc.save();
+    expect(doc).type.toBe<ExpectedHydratedDoc>();
+  }
+
+  async function testFindByIdAndUpdate() {
+    const leanDoc = await TestModel.findByIdAndUpdate('0'.repeat(24), {}).orFail();
+    expect(leanDoc).type.toBe<ExpectedLeanDoc>();
+    const doc = await TestModel.findByIdAndUpdate('0'.repeat(24), {}, { lean: false }).orFail();
+    doc.save();
+    expect(doc).type.toBe<ExpectedHydratedDoc>();
+  }
+
+  async function testFindOneAndReplace() {
+    const leanDoc = await TestModel.findOneAndReplace({}, {}).orFail();
+    expect(leanDoc).type.toBe<ExpectedLeanDoc>();
+    const doc = await TestModel.findOneAndReplace({}, {}, { lean: false }).orFail();
+    doc.save();
+    expect(doc).type.toBe<ExpectedHydratedDoc>();
+  }
+
+  async function testFindOneAndDelete() {
+    const leanDoc = await TestModel.findOneAndDelete({}).orFail();
+    expect(leanDoc).type.toBe<ExpectedLeanDoc>();
+    const doc = await TestModel.findOneAndDelete({}, { lean: false }).orFail();
+    doc.save();
+    expect(doc).type.toBe<ExpectedHydratedDoc>();
+  }
+
+  async function testFindByIdAndDelete() {
+    const leanDoc = await TestModel.findByIdAndDelete('0'.repeat(24)).orFail();
+    expect(leanDoc).type.toBe<ExpectedLeanDoc>();
+    const doc = await TestModel.findByIdAndDelete('0'.repeat(24), { lean: false }).orFail();
+    doc.save();
+    expect(doc).type.toBe<ExpectedHydratedDoc>();
+  }
+
+  const hydratedSchema = new Schema({ name: String }, { lean: false });
+  const HydratedTestModel = model('gh16413Hydrated', hydratedSchema);
+  const hydratedDocs2 = await HydratedTestModel.find();
+  hydratedDocs2[0].save();
+
+  const leanDoc = await HydratedTestModel.findById('0'.repeat(24), undefined, { lean: true }).orFail();
+  expect(leanDoc).type.toBe<ExpectedLeanDoc>();
+  const leanUpdatedDoc = await HydratedTestModel.findOneAndUpdate({}, {}, { lean: true }).orFail();
+  expect(leanUpdatedDoc).type.toBe<ExpectedLeanDoc>();
+  const leanUpdatedByIdDoc = await HydratedTestModel.findByIdAndUpdate('0'.repeat(24), {}, { lean: true }).orFail();
+  expect(leanUpdatedByIdDoc).type.toBe<ExpectedLeanDoc>();
+  const leanReplacedDoc = await HydratedTestModel.findOneAndReplace({}, {}, { lean: true }).orFail();
+  expect(leanReplacedDoc).type.toBe<ExpectedLeanDoc>();
+  const leanDeletedDoc = await HydratedTestModel.findOneAndDelete({}, { lean: true }).orFail();
+  expect(leanDeletedDoc).type.toBe<ExpectedLeanDoc>();
+  const leanDeletedByIdDoc = await HydratedTestModel.findByIdAndDelete('0'.repeat(24), { lean: true }).orFail();
+  expect(leanDeletedByIdDoc).type.toBe<ExpectedLeanDoc>();
 }
 
 async function gh13746() {
@@ -698,29 +887,29 @@ async function gh13746() {
   type OkType = 0 | 1;
 
   const findByIdAndUpdateRes = await TestModel.findByIdAndUpdate('0'.repeat(24), {}, { includeResultMetadata: true });
-  ExpectType<boolean | undefined>(findByIdAndUpdateRes.lastErrorObject?.updatedExisting);
-  ExpectType<ObjectId | undefined>(findByIdAndUpdateRes.lastErrorObject?.upserted);
-  ExpectType<OkType>(findByIdAndUpdateRes.ok);
+  expect(findByIdAndUpdateRes.lastErrorObject?.updatedExisting).type.toBe<boolean | undefined>();
+  expect(findByIdAndUpdateRes.lastErrorObject?.upserted).type.toBe<ObjectId | undefined>();
+  expect(findByIdAndUpdateRes.ok).type.toBe<OkType>();
 
   const findOneAndReplaceRes = await TestModel.findOneAndReplace({ _id: '0'.repeat(24) }, {}, { includeResultMetadata: true });
-  ExpectType<boolean | undefined>(findOneAndReplaceRes.lastErrorObject?.updatedExisting);
-  ExpectType<ObjectId | undefined>(findOneAndReplaceRes.lastErrorObject?.upserted);
-  ExpectType<OkType>(findOneAndReplaceRes.ok);
+  expect(findOneAndReplaceRes.lastErrorObject?.updatedExisting).type.toBe<boolean | undefined>();
+  expect(findOneAndReplaceRes.lastErrorObject?.upserted).type.toBe<ObjectId | undefined>();
+  expect(findOneAndReplaceRes.ok).type.toBe<OkType>();
 
   const findOneAndUpdateRes = await TestModel.findOneAndUpdate({ _id: '0'.repeat(24) }, {}, { includeResultMetadata: true });
-  ExpectType<boolean | undefined>(findOneAndUpdateRes.lastErrorObject?.updatedExisting);
-  ExpectType<ObjectId | undefined>(findOneAndUpdateRes.lastErrorObject?.upserted);
-  ExpectType<OkType>(findOneAndUpdateRes.ok);
+  expect(findOneAndUpdateRes.lastErrorObject?.updatedExisting).type.toBe<boolean | undefined>();
+  expect(findOneAndUpdateRes.lastErrorObject?.upserted).type.toBe<ObjectId | undefined>();
+  expect(findOneAndUpdateRes.ok).type.toBe<OkType>();
 
   const findOneAndDeleteRes = await TestModel.findOneAndDelete({ _id: '0'.repeat(24) }, { includeResultMetadata: true });
-  ExpectType<boolean | undefined>(findOneAndDeleteRes.lastErrorObject?.updatedExisting);
-  ExpectType<ObjectId | undefined>(findOneAndDeleteRes.lastErrorObject?.upserted);
-  ExpectType<OkType>(findOneAndDeleteRes.ok);
+  expect(findOneAndDeleteRes.lastErrorObject?.updatedExisting).type.toBe<boolean | undefined>();
+  expect(findOneAndDeleteRes.lastErrorObject?.upserted).type.toBe<ObjectId | undefined>();
+  expect(findOneAndDeleteRes.ok).type.toBe<OkType>();
 
   const findByIdAndDeleteRes = await TestModel.findByIdAndDelete('0'.repeat(24), { includeResultMetadata: true });
-  ExpectType<boolean | undefined>(findByIdAndDeleteRes.lastErrorObject?.updatedExisting);
-  ExpectType<ObjectId | undefined>(findByIdAndDeleteRes.lastErrorObject?.upserted);
-  ExpectType<OkType>(findByIdAndDeleteRes.ok);
+  expect(findByIdAndDeleteRes.lastErrorObject?.updatedExisting).type.toBe<boolean | undefined>();
+  expect(findByIdAndDeleteRes.lastErrorObject?.upserted).type.toBe<ObjectId | undefined>();
+  expect(findByIdAndDeleteRes.ok).type.toBe<OkType>();
 }
 
 function gh13904() {
@@ -731,13 +920,13 @@ function gh13904() {
   }
   const Test = model<ITest>('Test', schema);
 
-  ExpectAssignable<Promise<InsertManyResult<ITest>>>()(Test.insertMany(
+  expect(Test.insertMany(
     [{ name: 'test' }],
     {
       ordered: false,
       rawResult: true
     }
-  ));
+  )).type.toBeAssignableTo<Promise<InsertManyResult<ITest>>>();
 }
 
 function gh13957() {
@@ -761,7 +950,7 @@ function gh13957() {
   const schema = new Schema({ name: { type: String, required: true } });
   const TestModel = model('Test', schema);
   const repository = new RepositoryBase<ITest>(TestModel);
-  ExpectType<Promise<ITest[]>>(repository.insertMany([{ name: 'test' }]));
+  expect(repository.insertMany([{ name: 'test' }])).type.toBe<Promise<ITest[]>>();
 }
 
 function gh13897() {
@@ -780,11 +969,8 @@ function gh13897() {
 
   const Document = model<IDocument>('Document', documentSchema);
   const doc = new Document({ name: 'foo' });
-  ExpectType<Date>(doc.createdAt);
-  new Document<IDocument>(
-    // @ts-expect-error  Type '{ name: string; }' is missing the following properties from type 'IDocument': createdAt, updatedAt
-    { name: 'foo' }
-  );
+  expect(doc.createdAt).type.toBe<Date>();
+  expect(Document<IDocument>).type.not.toBeConstructableWith({ name: 'foo' });
 }
 
 async function gh14026() {
@@ -795,14 +981,14 @@ async function gh14026() {
   const FooModel = mongoose.model<Foo>('Foo', new mongoose.Schema<Foo>({ bar: [String] }));
 
   const distinctBar = await FooModel.distinct('bar');
-  ExpectType<string[]>(distinctBar);
+  expect(distinctBar).type.toBe<string[]>();
 
   const TestModel = mongoose.model(
     'Test',
     new mongoose.Schema({ bar: [String] })
   );
 
-  ExpectType<string[]>(await TestModel.distinct('bar'));
+  expect(await TestModel.distinct('bar')).type.toBe<string[]>();
 }
 
 async function gh14072() {
@@ -865,7 +1051,7 @@ async function gh14114() {
   const Test = mongoose.model('Test', schema);
 
   const doc = await Test.findOneAndDelete({ name: 'foo' });
-  ExpectType<ReturnType<(typeof Test)['hydrate']> | null>(doc);
+  expect(doc).type.toBe<ReturnType<(typeof Test)['hydrate']> | null>();
 }
 
 async function gh13999() {
@@ -932,14 +1118,10 @@ async function gh12064() {
 
   const MyRecord = model('MyRecord', MyRecordSchema);
 
-  ExpectType<(string | null)[]>(
-    await MyRecord.distinct('foo.one').exec()
-  );
-  ExpectType<(string | null)[]>(
-    await MyRecord.find().distinct('foo.one').exec()
-  );
-  ExpectType<unknown[]>(await MyRecord.distinct('foo.two').exec());
-  ExpectType<unknown[]>(await MyRecord.distinct('arr.0').exec());
+  expect(await MyRecord.distinct('foo.one').exec()).type.toBe<(string | null)[]>();
+  expect(await MyRecord.find().distinct('foo.one').exec()).type.toBe<(string | null)[]>();
+  expect(await MyRecord.distinct('foo.two').exec()).type.toBe<unknown[]>();
+  expect(await MyRecord.distinct('arr.0').exec()).type.toBe<unknown[]>();
 }
 
 function testWithLevel1NestedPaths() {
@@ -960,7 +1142,7 @@ function testWithLevel1NestedPaths() {
     nested2Level: { l2: { l3: boolean } },
     'nested2Level.l2': { l3: boolean }
   };
-  ExpectType<ExpectedTest1Type>({} as Test1);
+  expect<Test1>().type.toBe<ExpectedTest1Type>();
 
   const FooSchema = new Schema({
     one: { type: String }
@@ -979,11 +1161,11 @@ function testWithLevel1NestedPaths() {
     foo: { one?: string | null | undefined },
     'foo.one': string | null | undefined
   };
-  ExpectType<ExpectedTest2Type>({} as Test2);
-  ExpectType<string>({} as Test2['_id']);
-  ExpectType<{ one?: string | null | undefined }>({} as Test2['foo']);
-  ExpectType<string | null | undefined>({} as Test2['foo.one']);
-  ExpectType<'_id' | 'foo' | 'foo.one'>({} as keyof Test2);
+  expect<Test2>().type.toBe<ExpectedTest2Type>();
+  expect<Test2['_id']>().type.toBe<string>();
+  expect<Test2['foo']>().type.toBe<{ one?: string | null | undefined }>();
+  expect<Test2['foo.one']>().type.toBe<string | null | undefined>();
+  expect<keyof Test2>().type.toBe<'_id' | 'foo' | 'foo.one'>();
 }
 
 async function gh14802() {
@@ -1003,7 +1185,7 @@ async function gh14843() {
   const Model = model('Test', schema);
 
   const doc = await Model.insertOne({ name: 'taco' });
-  ExpectType<ReturnType<(typeof Model)['hydrate']>>(doc);
+  expect(doc).type.toBe<ReturnType<(typeof Model)['hydrate']>>();
 }
 
 async function gh15369() {
@@ -1065,9 +1247,9 @@ async function gh15437() {
 
   // Test hydrating with string projection
   const doc1 = PersonModel.hydrate(data, 'name age');
-  ExpectType<string>(doc1.name);
-  ExpectType<number>(doc1.age);
-  ExpectAssignable<undefined | null | string>()(doc1.address);
+  expect(doc1.name).type.toBe<string>();
+  expect(doc1.age).type.toBe<number>();
+  expect(doc1.address).type.toBe<string>();
 }
 
 async function customModelInstanceWithStatics() {
@@ -1078,7 +1260,7 @@ async function customModelInstanceWithStatics() {
     {
       statics: {
         function() {
-          ExpectType<number>(this.someCustomProp);
+          expect(this.someCustomProp).type.toBe<number>();
         }
       }
     }
@@ -1090,7 +1272,7 @@ async function gh16526() {
   const Tank = model('Tank', schema);
 
   const insertManyResult = await Tank.insertMany([{ name: 'test' }], { lean: true, rawResult: true });
-  ExpectType<number>(insertManyResult.insertedCount);
+  expect(insertManyResult.insertedCount).type.toBe<number>();
 }
 
 async function gh15693() {
@@ -1106,23 +1288,19 @@ async function gh15693() {
 
   const schema = new Schema<IUser, Model<IUser>, UserMethods>({ name: { type: String, required: true } });
   schema.method('printNamePrefixed', function printName(this: IUser, prefix: string) {
-    // @ts-expect-error  Property 'isModified' does not exist on type 'IUser'.
-    this.isModified('name');
-    // @ts-expect-error  Property 'doesNotExist' does not exist on type 'IUser'.
-    this.doesNotExist();
-    ExpectType<string>(this.name);
+    expect(this).type.not.toHaveProperty('isModified');
+    expect(this).type.not.toHaveProperty('doesNotExist');
+    expect(this.name).type.toBe<string>();
     console.log(prefix + this.name);
   });
   schema.method('printName', function printName(this: IUser) {
-    // @ts-expect-error  Property 'isModified' does not exist on type 'IUser'.
-    this.isModified('name');
-    // @ts-expect-error  Property 'doesNotExist' does not exist on type 'IUser'.
-    this.doesNotExist();
-    ExpectType<string>(this.name);
+    expect(this).type.not.toHaveProperty('isModified');
+    expect(this).type.not.toHaveProperty('doesNotExist');
+    expect(this.name).type.toBe<string>();
     console.log(this.name);
   });
   schema.method('getName', function getName() {
-    ExpectType<boolean>(this.isModified('name'));
+    expect(this.isModified('name')).type.toBe<boolean>();
     return this.name;
   });
   const User = model('user', schema);
@@ -1130,6 +1308,20 @@ async function gh15693() {
   const leanInst = await User.findOne({}).lean().orFail();
   User.schema.methods.printName.apply(leanInst);
   User.schema.methods.printNamePrefixed.call(leanInst, '');
+}
+
+async function gh15693b() {
+  interface Cat {
+    name: string;
+  }
+
+  const catSchema = new Schema<Cat>({ name: { type: String, required: true } });
+  // Hand-written `Model<Cat>` annotation omits the `TSchema` generic, so `schema`
+  // must fall back to `Schema<Cat>` rather than collapsing to `any`.
+  const m: Model<Cat> = model<Cat>('Cat', catSchema);
+
+  expect(m.schema).type.not.toBe<any>();
+  expect(m.schema).type.toBeAssignableTo<Schema<Cat>>();
 }
 
 async function gh15781() {
@@ -1159,10 +1351,10 @@ async function gh15781() {
     }
   ]);
 
-  ExpectType<boolean | undefined>({} as UpdateOneModel['timestamps']);
-  ExpectType<boolean | undefined>({} as UpdateOneModel['overwriteImmutable']);
-  ExpectType<boolean | undefined>({} as UpdateManyModel['timestamps']);
-  ExpectType<boolean | undefined>({} as UpdateManyModel['overwriteImmutable']);
+  expect<UpdateOneModel['timestamps']>().type.toBe<boolean | undefined>();
+  expect<UpdateOneModel['overwriteImmutable']>().type.toBe<boolean | undefined>();
+  expect<UpdateManyModel['timestamps']>().type.toBe<boolean | undefined>();
+  expect<UpdateManyModel['overwriteImmutable']>().type.toBe<boolean | undefined>();
 }
 
 async function gh15910() {
@@ -1248,7 +1440,7 @@ function hydrateWithStrictOption() {
     extraField: 'value'
   }, undefined, { strict: false });
 
-  ExpectType<ReturnType<(typeof TestModel)['hydrate']>>(doc1);
+  expect(doc1).type.toBe<ReturnType<(typeof TestModel)['hydrate']>>();
 
   // Test with strict: true
   const doc2 = TestModel.hydrate({
@@ -1257,7 +1449,7 @@ function hydrateWithStrictOption() {
     age: 25
   }, undefined, { strict: true });
 
-  ExpectType<ReturnType<(typeof TestModel)['hydrate']>>(doc2);
+  expect(doc2).type.toBe<ReturnType<(typeof TestModel)['hydrate']>>();
 
   // Test with strict: 'throw'
   const doc3 = TestModel.hydrate({
@@ -1266,7 +1458,7 @@ function hydrateWithStrictOption() {
     age: 35
   }, undefined, { strict: 'throw' });
 
-  ExpectType<ReturnType<(typeof TestModel)['hydrate']>>(doc3);
+  expect(doc3).type.toBe<ReturnType<(typeof TestModel)['hydrate']>>();
 
   // Test without strict option
   const doc4 = TestModel.hydrate({
@@ -1275,5 +1467,48 @@ function hydrateWithStrictOption() {
     age: 28
   });
 
-  ExpectType<ReturnType<(typeof TestModel)['hydrate']>>(doc4);
+  expect(doc4).type.toBe<ReturnType<(typeof TestModel)['hydrate']>>();
+}
+
+function gh15940() {
+  interface IUser {
+    name: string;
+    age: number;
+  }
+
+  const schema = new mongoose.Schema<IUser>({
+    name: String,
+    age: Number
+  });
+
+  const User = mongoose.model<IUser>('User', schema);
+
+  const rawUser = {
+    _id: new mongoose.Types.ObjectId(),
+    name: 'John',
+    age: 30,
+    totalOrders: 42
+  };
+
+  // With `strict: false`, callers can describe the extra fields kept on the document
+  const user = User.hydrate<{ totalOrders: number }>(rawUser, null, { strict: false });
+
+  expect(user.name).type.toBe<string>();
+  expect(user.age).type.toBe<number>();
+  expect(user.totalOrders).type.toBe<number>();
+  expect(user.isModified()).type.toBe<boolean>();
+
+  // Without the extra fields type argument, the return type is unchanged
+  const plainUser = User.hydrate(rawUser, null, { strict: false });
+  expect(plainUser).type.toBe<ReturnType<(typeof User)['hydrate']>>();
+
+  // `null` and `undefined` projections are accepted with and without options
+  expect(User.hydrate).type.toBeCallableWith(rawUser, null);
+  expect(User.hydrate).type.toBeCallableWith(rawUser, undefined);
+  expect(User.hydrate<{ totalOrders: number }>).type.toBeCallableWith(rawUser, undefined, { strict: false });
+
+  // Extra fields type argument requires `strict: false`
+  expect(User.hydrate<{ totalOrders: number }>).type.toBeCallableWith(rawUser, null, { strict: false });
+  expect(User.hydrate<{ totalOrders: number }>).type.not.toBeCallableWith(rawUser, null, { strict: true });
+  expect(User.hydrate<{ totalOrders: number }>).type.not.toBeCallableWith(rawUser);
 }
